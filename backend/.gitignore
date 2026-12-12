@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Uploaded assets (dev local storage)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Logs & runtime artifacts
+logs/
+*.log
+npm-debug.log*
+coverage/
+.vitest/
+dist/
+.DS_Store
+Thumbs.db
