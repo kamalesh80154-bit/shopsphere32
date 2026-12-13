@@ -7,6 +7,7 @@
     "node": "24.x"
   },
   "scripts": {
+    "vercel-install": "cd backend && npm install --omit=dev --no-audit --no-fund && cd ../frontend && npm install --no-audit --no-fund",
     "build": "npm --prefix frontend run build",
     "start": "npm --prefix backend start",
     "lint": "npm --prefix frontend run lint",
