@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+  envPrefix: ['VITE_', 'api_data_base_url'],
   plugins: [react(), tailwindcss()],
   build: {
     cssMinify: true,

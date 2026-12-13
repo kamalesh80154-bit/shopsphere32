@@ -204,11 +204,15 @@ export function buildConfig(rawEnv = process.env) {
 
   const isProduction = data.NODE_ENV === "production";
   const isVercel = process.env.VERCEL === "1";
+  const hasExplicitFrontendUrl = Boolean(rawEnv.FRONTEND_URL || rawEnv.client_url);
   const resolvedAppUrl =
     rawEnv.APP_URL ||
     (!isVercel
       ? data.APP_URL
       : vercelOrigins[0] || data.APP_URL);
+  const resolvedCookieSameSite =
+    rawEnv.COOKIE_SAME_SITE ||
+    (isVercel && isProduction ? "none" : data.COOKIE_SAME_SITE);
   const databaseName = data.NODE_ENV === "test" ? data.DB_TEST_NAME : data.DB_NAME;
 
   return {
@@ -217,6 +221,7 @@ export function buildConfig(rawEnv = process.env) {
     nodeEnv: data.NODE_ENV,
     isProduction,
     isVercel,
+    hasExplicitFrontendUrl,
     isTest: data.NODE_ENV === "test",
     port: data.PORT,
     appName: data.APP_NAME,
@@ -226,6 +231,7 @@ export function buildConfig(rawEnv = process.env) {
       origins: corsOrigins,
       primaryOrigin: corsOrigins[0],
       allowCredentials: data.CORS_ALLOW_CREDENTIALS,
+      allowVercelPreviews: isVercel && !hasExplicitFrontendUrl,
     },
     db: {
       connectionString: data.DATABASE_URL || null,
@@ -249,7 +255,7 @@ export function buildConfig(rawEnv = process.env) {
       refreshExpiresDays: data.JWT_REFRESH_EXPIRES_DAYS,
       bcryptRounds: data.NODE_ENV === "test" ? Math.min(data.BCRYPT_ROUNDS, 6) : data.BCRYPT_ROUNDS,
       cookieSecure: data.COOKIE_SECURE ?? isProduction,
-      cookieSameSite: data.COOKIE_SAME_SITE,
+      cookieSameSite: resolvedCookieSameSite,
       cookieDomain: data.COOKIE_DOMAIN || undefined,
       csrfEnabled: data.CSRF_ENABLED,
       maxLoginAttempts: data.MAX_LOGIN_ATTEMPTS,

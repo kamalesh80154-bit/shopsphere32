@@ -54,6 +54,12 @@ export function createApp() {
         if (config.cors.origins.includes(normalizedOrigin)) {
           return callback(null, true);
         }
+        if (
+          config.cors.allowVercelPreviews &&
+          /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(normalizedOrigin)
+        ) {
+          return callback(null, true);
+        }
         return callback(AppError.forbidden("Origin not allowed by CORS", "CORS_NOT_ALLOWED"));
       },
       credentials: config.cors.allowCredentials,

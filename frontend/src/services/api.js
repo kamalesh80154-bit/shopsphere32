@@ -1,15 +1,42 @@
 // Browser sessions use HttpOnly cookies and the matching CSRF header.
 
+function normalizeApiBaseUrl(raw) {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  if (cleaned.endsWith('/api/v1') || cleaned === '/api/v1') return cleaned;
+  return `${cleaned}/api/v1`;
+}
+
 const isLocalHost =
   typeof window !== 'undefined' &&
   ['localhost', '127.0.0.1'].includes(window.location.hostname);
 
+const envApiUrl =
+  typeof import.meta !== 'undefined'
+    ? import.meta.env?.VITE_API_BASE_URL || import.meta.env?.api_data_base_url
+    : '';
+
 const API_BASE_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
+  normalizeApiBaseUrl(envApiUrl) ||
   (isLocalHost ? 'http://localhost:3000/api/v1' : '/api/v1');
+
+const isCrossOriginDeployedApi = (() => {
+  if (typeof window === 'undefined' || !API_BASE_URL.startsWith('http')) return false;
+  try {
+    const apiUrl = new URL(API_BASE_URL);
+    const bothLocal =
+      ['localhost', '127.0.0.1'].includes(apiUrl.hostname) &&
+      ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    return !bothLocal && apiUrl.origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+})();
 
 const GUEST_CART_STORAGE_KEY = 'shopsphere_guest_cart_token';
 const SESSION = 'shopsphere_session';
+const CSRF_STORAGE_KEY = 'shopsphere_csrf_token';
+const BEARER_STORAGE_KEY = 'shopsphere_bearer_token';
 if (
   !localStorage.getItem(SESSION) &&
   (localStorage.getItem('shopsphere_access_token') || readCookie('csrf_token'))
@@ -18,10 +45,22 @@ if (
 localStorage.removeItem('shopsphere_access_token');
 export function endSession() {
   localStorage.removeItem(SESSION);
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem(CSRF_STORAGE_KEY);
+    sessionStorage.removeItem(BEARER_STORAGE_KEY);
+  }
   window.dispatchEvent(new Event('session-ended'));
+}
+function persistAuthTokens(data) {
+  if (typeof sessionStorage === 'undefined' || !data) return;
+  if (data.csrfToken) sessionStorage.setItem(CSRF_STORAGE_KEY, data.csrfToken);
+  if (isCrossOriginDeployedApi && data.accessToken) {
+    sessionStorage.setItem(BEARER_STORAGE_KEY, data.accessToken);
+  }
 }
 async function signIn(path, body) {
   const result = await apiRequest(path, { method: 'POST', body });
+  persistAuthTokens(result?.data);
   localStorage.setItem(SESSION, String(Date.now()));
   localStorage.removeItem(GUEST_CART_STORAGE_KEY);
   return result;
@@ -48,12 +87,15 @@ let refreshPromise = null;
 
 async function refreshSession() {
   if (!refreshPromise) {
+    const csrfToken =
+      readCookie('csrf_token') ||
+      (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(CSRF_STORAGE_KEY) : null);
     refreshPromise = fetch(`${API_BASE_URL}/auth/refresh`, {
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...(readCookie('csrf_token') ? { 'X-CSRF-Token': readCookie('csrf_token') } : {}),
+        ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       },
       body: JSON.stringify({}),
     })
@@ -64,7 +106,7 @@ async function refreshSession() {
             status: res.status,
             code: json.code,
           });
-
+        persistAuthTokens(json.data);
         return json.data;
       })
       .finally(() => {
@@ -81,12 +123,19 @@ export async function apiRequest(
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const guestCartToken =
     typeof localStorage !== 'undefined' ? localStorage.getItem(GUEST_CART_STORAGE_KEY) : null;
-  const csrfToken = readCookie('csrf_token');
+  const csrfToken =
+    readCookie('csrf_token') ||
+    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(CSRF_STORAGE_KEY) : null);
+  const bearerToken =
+    isCrossOriginDeployedApi && typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem(BEARER_STORAGE_KEY)
+      : null;
 
   const finalHeaders = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(guestCartToken ? { 'X-Cart-Token': guestCartToken } : {}),
     ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+    ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
     ...headers,
   };
 
@@ -131,6 +180,8 @@ export async function apiRequest(
       details: payload.details,
     });
   }
+
+  if (path === '/auth/change-password') persistAuthTokens(payload?.data);
 
   // The server also issues an HttpOnly guest cart cookie. Keep legacy tokens only until sign-in.
 
