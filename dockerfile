@@ -1,23 +1,18 @@
 # syntax=docker/dockerfile:1.7
 # ==============================================================================
-# ShopSphere Full-Stack Production Dockerfile
+# ShopSphere Full-Stack Production Dockerfile (Zero-Config Turnkey Deploy)
 # ------------------------------------------------------------------------------
 # Stack & Versions (aligned with repo package.json / local toolchain):
-#   - Node.js : 24.21.0-alpine (backend Express 5.3, Zod 4.6, pg 8.23)
-#   - Frontend: React 19.3 + Vite 8.4 + Tailwind CSS 4.3 + Motion 15.0
-#   - Proxy   : Nginx (SPA routing + reverse proxy for /api, /health, /uploads)
+#   - Node.js    : 24.21.0-alpine (Express 5.3, Zod 4.6, pg 8.23)
+#   - Frontend   : React 19.3 + Vite 8.4 + Tailwind CSS 4.3 + Motion 15.0
+#   - Proxy      : Nginx (SPA routing + reverse proxy for /api, /health, /uploads)
+#   - Database   : External PostgreSQL via DATABASE_URL, OR automatic embedded
+#                  PostgreSQL fallback if no external database is configured.
 #
 # Build Targets:
 #   1. Full-stack (default): docker build -f dockerfile -t shopsphere:latest .
 #   2. Backend only        : docker build -f dockerfile --target backend -t shopsphere-api .
 #   3. Frontend only       : docker build -f dockerfile --target frontend -t shopsphere-web .
-#
-# Required Runtime Env Vars when NODE_ENV=production:
-#   DATABASE_URL (or DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD)
-# Recommended Persistent Runtime Env Vars:
-#   FRONTEND_URL, JWT_ACCESS_SECRET (32+ chars), JWT_REFRESH_SECRET (32+ chars)
-# Optional Razorpay Test Mode Env Vars (COD works without them):
-#   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET
 # ==============================================================================
 
 ARG NODE_VERSION=24.21.0-alpine
@@ -146,7 +141,7 @@ if [ -z "${JWT_ACCESS_SECRET}" ] || [ -z "${JWT_REFRESH_SECRET}" ]; then
 fi
 
 if [ -z "${DATABASE_URL}" ] && [ -z "${DB_PASSWORD}" ]; then
-    echo "[ERROR] Missing DATABASE_URL or DB_PASSWORD. Attach a PostgreSQL database and set DATABASE_URL in environment variables."
+    echo "[ERROR] Missing DATABASE_URL or DB_PASSWORD for standalone backend target."
     exit 1
 fi
 
@@ -168,20 +163,23 @@ ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["/app/backend/backend-start.sh"]
 
 # ------------------------------------------------------------------------------
-# Stage 5 (Default): Unified Full-Stack Deploy Container (Nginx + Node API)
+# Stage 5 (Default): Unified Full-Stack Deploy Container (Nginx + Node + Fallback DB)
 # Serves React SPA on $PORT (default 3000) and proxies /api, /health, /uploads
 # to internal Node Express server on 127.0.0.1:3001.
+# If DATABASE_URL/DB_PASSWORD is unset, starts embedded PostgreSQL automatically.
 # ------------------------------------------------------------------------------
 FROM node:${NODE_VERSION} AS runtime
 WORKDIR /app
 
-RUN apk add --no-cache nginx curl tini && \
-    mkdir -p /app/backend/backend/uploads /run/nginx /var/log/nginx && \
-    chown -R node:node /app
+RUN apk add --no-cache nginx curl tini postgresql postgresql-contrib su-exec && \
+    mkdir -p /app/backend/backend/uploads /run/nginx /var/log/nginx /run/postgresql /var/lib/postgresql/data && \
+    chown -R node:node /app && \
+    chown -R postgres:postgres /run/postgresql /var/lib/postgresql/data
 
 ENV NODE_ENV=production \
     PORT=3000 \
     BACKEND_INTERNAL_PORT=3001 \
+    PGDATA=/var/lib/postgresql/data \
     APP_NAME="ShopSphere Backend" \
     LOG_LEVEL=info \
     CORS_ALLOW_CREDENTIALS=true \
@@ -190,7 +188,8 @@ ENV NODE_ENV=production \
     UPLOAD_DRIVER=local \
     UPLOAD_DIR=backend/uploads \
     ENABLE_BACKGROUND_JOBS=true \
-    RUN_MIGRATIONS=true
+    RUN_MIGRATIONS=true \
+    RUN_SEED=auto
 
 COPY --chown=node:node --from=backend-deps /app/backend/node_modules /app/backend/node_modules
 COPY --chown=node:node backend/ /app/backend/
@@ -234,12 +233,39 @@ server {
 }
 EOF
 
+RUN cat <<'EOF' > /app/backend/auto-seed.mjs
+import bcrypt from 'bcryptjs';
+import { query, closePool } from './backend/src/config/database.js';
+import { getConfig } from './backend/src/config/env.js';
+import { seedDatabase } from './backend/seeds/seed.js';
+
+try {
+  const res = await query('SELECT COUNT(*)::int AS c FROM products');
+  if (Number(res.rows[0]?.c || 0) === 0) {
+    console.log('Empty database detected; seeding sample catalog and admin account...');
+    const cfg = getConfig();
+    await seedDatabase({ ...cfg, isProduction: false });
+    const hash = await bcrypt.hash('Admin@123', 10);
+    await query(
+      `INSERT INTO users (full_name, email, phone, password_hash, role, is_active, is_email_verified)
+       VALUES ($1, $2, $3, $4, 'admin', TRUE, TRUE)
+       ON CONFLICT (LOWER(email)) DO NOTHING`,
+      ['kamalesh', 'admin@123', '+919800000099', hash]
+    );
+    console.log('Auto-seed completed.');
+  }
+} finally {
+  await closePool();
+}
+EOF
+
 RUN cat <<'EOF' > /app/start.sh && chmod +x /app/start.sh
 #!/bin/sh
 set -e
 
 PUBLIC_PORT="${PORT:-3000}"
 API_PORT="${BACKEND_INTERNAL_PORT:-3001}"
+EMBEDDED_PG=false
 
 sed \
   -e "s/__PUBLIC_PORT__/${PUBLIC_PORT}/g" \
@@ -264,6 +290,13 @@ if [ -z "${APP_URL}" ]; then
     export APP_URL="${FRONTEND_URL}"
 fi
 
+if [ -z "${COOKIE_SECURE}" ]; then
+    case "${FRONTEND_URL}" in
+        https://*) export COOKIE_SECURE=true ;;
+        *) export COOKIE_SECURE=false ;;
+    esac
+fi
+
 SECRETS_FILE="/tmp/.shopsphere_jwt_env"
 if [ -z "${JWT_ACCESS_SECRET}" ] || [ -z "${JWT_REFRESH_SECRET}" ]; then
     if [ ! -f "${SECRETS_FILE}" ]; then
@@ -282,13 +315,33 @@ if [ -z "${JWT_ACCESS_SECRET}" ] || [ -z "${JWT_REFRESH_SECRET}" ]; then
 fi
 
 if [ -z "${DATABASE_URL}" ] && [ -z "${DB_PASSWORD}" ]; then
-    echo "[ERROR] Missing DATABASE_URL or DB_PASSWORD. Attach a PostgreSQL database and set DATABASE_URL in environment variables."
-    exit 1
+    EMBEDDED_PG=true
+    echo "[WARN] No external DATABASE_URL/DB_PASSWORD provided; starting embedded PostgreSQL."
+    chown -R postgres:postgres /run/postgresql "${PGDATA}"
+    if [ ! -f "${PGDATA}/PG_VERSION" ]; then
+        su-exec postgres initdb -D "${PGDATA}" --username=postgres --auth-local=trust --auth-host=md5 >/dev/null
+        echo "listen_addresses='127.0.0.1'" >> "${PGDATA}/postgresql.conf"
+    fi
+    su-exec postgres pg_ctl -D "${PGDATA}" -l /var/log/postgresql.log -w start
+    su-exec postgres psql -U postgres -tc "SELECT 1 FROM pg_roles WHERE rolname='postgres'" >/dev/null
+    su-exec postgres psql -U postgres -c "ALTER USER postgres WITH PASSWORD 'shopsphere_local';" >/dev/null
+    su-exec postgres psql -U postgres -tc "SELECT 1 FROM pg_database WHERE datname='shopsphere_dev'" | grep -q 1 || \
+        su-exec postgres createdb -U postgres shopsphere_dev
+    export DB_HOST=127.0.0.1
+    export DB_PORT=5432
+    export DB_NAME=shopsphere_dev
+    export DB_USER=postgres
+    export DB_PASSWORD=shopsphere_local
+    export DB_SSL=false
 fi
 
 if [ "${RUN_MIGRATIONS}" = "true" ]; then
     echo "Running PostgreSQL migrations..."
     node backend/migrations/migrate.js
+fi
+
+if [ "${RUN_SEED}" = "auto" ]; then
+    node /app/backend/auto-seed.mjs
 fi
 
 PORT="${API_PORT}" node backend/server.js &
@@ -297,21 +350,27 @@ NODE_PID=$!
 nginx -g "daemon off;" &
 NGINX_PID=$!
 
-trap 'kill -TERM "${NODE_PID}" "${NGINX_PID}" 2>/dev/null || true' INT TERM
+cleanup() {
+    kill -TERM "${NODE_PID}" "${NGINX_PID}" 2>/dev/null || true
+    wait "${NODE_PID}" 2>/dev/null || true
+    wait "${NGINX_PID}" 2>/dev/null || true
+    if [ "${EMBEDDED_PG}" = "true" ]; then
+        su-exec postgres pg_ctl -D "${PGDATA}" -m fast -w stop >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup INT TERM
 
 while kill -0 "${NODE_PID}" 2>/dev/null && kill -0 "${NGINX_PID}" 2>/dev/null; do
     sleep 2
 done
 
-kill -TERM "${NODE_PID}" "${NGINX_PID}" 2>/dev/null || true
-wait "${NODE_PID}" 2>/dev/null || true
-wait "${NGINX_PID}" 2>/dev/null || true
+cleanup
 exit 1
 EOF
 
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT:-3000}/health" || exit 1
 
 ENTRYPOINT ["/sbin/tini", "--"]
