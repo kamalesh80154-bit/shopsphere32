@@ -13,8 +13,10 @@
 #   3. Frontend only       : docker build -f dockerfile --target frontend -t shopsphere-web .
 #
 # Required Runtime Env Vars when NODE_ENV=production:
-#   FRONTEND_URL, DATABASE_URL (or DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD),
-#   JWT_ACCESS_SECRET (32+ chars), JWT_REFRESH_SECRET (32+ chars),
+#   DATABASE_URL (or DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD)
+# Recommended Persistent Runtime Env Vars:
+#   FRONTEND_URL, JWT_ACCESS_SECRET (32+ chars), JWT_REFRESH_SECRET (32+ chars)
+# Optional Razorpay Test Mode Env Vars (COD works without them):
 #   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET
 # ==============================================================================
 
@@ -100,10 +102,61 @@ ENV NODE_ENV=production \
     DEFAULT_CURRENCY=INR \
     UPLOAD_DRIVER=local \
     UPLOAD_DIR=backend/uploads \
-    ENABLE_BACKGROUND_JOBS=true
+    ENABLE_BACKGROUND_JOBS=true \
+    RUN_MIGRATIONS=true
 
 COPY --chown=node:node --from=backend-deps /app/backend/node_modules ./node_modules
 COPY --chown=node:node backend/ ./
+
+RUN cat <<'EOF' > /app/backend/backend-start.sh && chmod +x /app/backend/backend-start.sh && chown node:node /app/backend/backend-start.sh
+#!/bin/sh
+set -e
+
+if [ -z "${FRONTEND_URL}" ] && [ -z "${client_url}" ]; then
+    if [ -n "${RENDER_EXTERNAL_URL}" ]; then
+        export FRONTEND_URL="${RENDER_EXTERNAL_URL}"
+    elif [ -n "${RAILWAY_PUBLIC_DOMAIN}" ]; then
+        export FRONTEND_URL="https://${RAILWAY_PUBLIC_DOMAIN}"
+    elif [ -n "${KOYEB_PUBLIC_DOMAIN}" ]; then
+        export FRONTEND_URL="https://${KOYEB_PUBLIC_DOMAIN}"
+    else
+        export FRONTEND_URL="http://localhost:${PORT:-3000}"
+    fi
+fi
+
+if [ -z "${APP_URL}" ]; then
+    export APP_URL="${FRONTEND_URL}"
+fi
+
+SECRETS_FILE="/tmp/.shopsphere_jwt_env"
+if [ -z "${JWT_ACCESS_SECRET}" ] || [ -z "${JWT_REFRESH_SECRET}" ]; then
+    if [ ! -f "${SECRETS_FILE}" ]; then
+        node -e "const c=require('crypto'); console.log('GEN_ACCESS='+c.randomBytes(32).toString('hex')); console.log('GEN_REFRESH='+c.randomBytes(32).toString('hex'));" > "${SECRETS_FILE}"
+        chmod 600 "${SECRETS_FILE}"
+    fi
+    . "${SECRETS_FILE}"
+    if [ -z "${JWT_ACCESS_SECRET}" ]; then
+        export JWT_ACCESS_SECRET="${GEN_ACCESS}"
+        echo "[WARN] JWT_ACCESS_SECRET not set; using ephemeral container secret."
+    fi
+    if [ -z "${JWT_REFRESH_SECRET}" ]; then
+        export JWT_REFRESH_SECRET="${GEN_REFRESH}"
+        echo "[WARN] JWT_REFRESH_SECRET not set; using ephemeral container secret."
+    fi
+fi
+
+if [ -z "${DATABASE_URL}" ] && [ -z "${DB_PASSWORD}" ]; then
+    echo "[ERROR] Missing DATABASE_URL or DB_PASSWORD. Attach a PostgreSQL database and set DATABASE_URL in environment variables."
+    exit 1
+fi
+
+if [ "${RUN_MIGRATIONS}" = "true" ]; then
+    echo "Running PostgreSQL migrations..."
+    node backend/migrations/migrate.js
+fi
+
+exec node backend/server.js
+EOF
 
 USER node
 EXPOSE 3000
@@ -112,7 +165,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS http://127.0.0.1:${PORT}/health || exit 1
 
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["node", "backend/server.js"]
+CMD ["/app/backend/backend-start.sh"]
 
 # ------------------------------------------------------------------------------
 # Stage 5 (Default): Unified Full-Stack Deploy Container (Nginx + Node API)
@@ -137,7 +190,7 @@ ENV NODE_ENV=production \
     UPLOAD_DRIVER=local \
     UPLOAD_DIR=backend/uploads \
     ENABLE_BACKGROUND_JOBS=true \
-    RUN_MIGRATIONS=false
+    RUN_MIGRATIONS=true
 
 COPY --chown=node:node --from=backend-deps /app/backend/node_modules /app/backend/node_modules
 COPY --chown=node:node backend/ /app/backend/
@@ -194,6 +247,44 @@ sed \
   /etc/nginx/http.d/default.conf.template > /etc/nginx/http.d/default.conf
 
 cd /app/backend
+
+if [ -z "${FRONTEND_URL}" ] && [ -z "${client_url}" ]; then
+    if [ -n "${RENDER_EXTERNAL_URL}" ]; then
+        export FRONTEND_URL="${RENDER_EXTERNAL_URL}"
+    elif [ -n "${RAILWAY_PUBLIC_DOMAIN}" ]; then
+        export FRONTEND_URL="https://${RAILWAY_PUBLIC_DOMAIN}"
+    elif [ -n "${KOYEB_PUBLIC_DOMAIN}" ]; then
+        export FRONTEND_URL="https://${KOYEB_PUBLIC_DOMAIN}"
+    else
+        export FRONTEND_URL="http://localhost:${PUBLIC_PORT}"
+    fi
+fi
+
+if [ -z "${APP_URL}" ]; then
+    export APP_URL="${FRONTEND_URL}"
+fi
+
+SECRETS_FILE="/tmp/.shopsphere_jwt_env"
+if [ -z "${JWT_ACCESS_SECRET}" ] || [ -z "${JWT_REFRESH_SECRET}" ]; then
+    if [ ! -f "${SECRETS_FILE}" ]; then
+        node -e "const c=require('crypto'); console.log('GEN_ACCESS='+c.randomBytes(32).toString('hex')); console.log('GEN_REFRESH='+c.randomBytes(32).toString('hex'));" > "${SECRETS_FILE}"
+        chmod 600 "${SECRETS_FILE}"
+    fi
+    . "${SECRETS_FILE}"
+    if [ -z "${JWT_ACCESS_SECRET}" ]; then
+        export JWT_ACCESS_SECRET="${GEN_ACCESS}"
+        echo "[WARN] JWT_ACCESS_SECRET not set; using ephemeral container secret."
+    fi
+    if [ -z "${JWT_REFRESH_SECRET}" ]; then
+        export JWT_REFRESH_SECRET="${GEN_REFRESH}"
+        echo "[WARN] JWT_REFRESH_SECRET not set; using ephemeral container secret."
+    fi
+fi
+
+if [ -z "${DATABASE_URL}" ] && [ -z "${DB_PASSWORD}" ]; then
+    echo "[ERROR] Missing DATABASE_URL or DB_PASSWORD. Attach a PostgreSQL database and set DATABASE_URL in environment variables."
+    exit 1
+fi
 
 if [ "${RUN_MIGRATIONS}" = "true" ]; then
     echo "Running PostgreSQL migrations..."

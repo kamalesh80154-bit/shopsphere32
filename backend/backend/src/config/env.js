@@ -147,11 +147,18 @@ const envSchema = z
           message: "Production JWT_REFRESH_SECRET must be at least 32 characters and non-default",
         });
       }
-      if (!data.RAZORPAY_KEY_ID || !data.RAZORPAY_KEY_SECRET || !data.RAZORPAY_WEBHOOK_SECRET) {
+      const hasAnyRazorpay = Boolean(
+        data.RAZORPAY_KEY_ID || data.RAZORPAY_KEY_SECRET || data.RAZORPAY_WEBHOOK_SECRET
+      );
+      if (
+        hasAnyRazorpay &&
+        (!data.RAZORPAY_KEY_ID || !data.RAZORPAY_KEY_SECRET || !data.RAZORPAY_WEBHOOK_SECRET)
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["RAZORPAY_KEY_ID"],
-          message: "Razorpay credentials and webhook secret are required in production",
+          message:
+            "RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET must all be set when Razorpay is enabled",
         });
       }
     }
@@ -200,7 +207,9 @@ export function buildConfig(rawEnv = process.env) {
       database: databaseName,
       user: data.DB_USER,
       password: data.DB_PASSWORD ?? "",
-      ssl: data.DB_SSL,
+      ssl:
+        data.DB_SSL ||
+        Boolean(data.DATABASE_URL && /sslmode=(require|verify-ca|verify-full)/i.test(data.DATABASE_URL)),
       poolMin: data.DB_POOL_MIN,
       poolMax: data.DB_POOL_MAX,
       idleTimeoutMillis: data.DB_IDLE_TIMEOUT_MS,
