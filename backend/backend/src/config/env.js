@@ -115,7 +115,10 @@ const envSchema = z
     RESERVATION_CLEANUP_INTERVAL_MS: z.coerce.number().int().min(5000).default(60000),
   })
   .superRefine((data, ctx) => {
-    const frontendOrigin = data.FRONTEND_URL || data.client_url;
+    const vercelUrl =
+      process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "";
+    const frontendOrigin =
+      data.FRONTEND_URL || data.client_url || (vercelUrl ? `https://${vercelUrl}` : "");
     if (!frontendOrigin) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -176,13 +179,36 @@ export function buildConfig(rawEnv = process.env) {
   }
 
   const data = parsed.data;
-  const rawOrigins = data.FRONTEND_URL || data.client_url || "http://localhost:5173";
-  const corsOrigins = rawOrigins
-    .split(",")
-    .map((o) => o.trim())
-    .filter(Boolean);
+  const vercelOrigins = [
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_URL,
+  ]
+    .filter(Boolean)
+    .map((host) => (host.startsWith("http") ? host : `https://${host}`).replace(/\/$/, ""));
+
+  const rawOrigins =
+    data.FRONTEND_URL ||
+    data.client_url ||
+    vercelOrigins[0] ||
+    "http://localhost:5173";
+  const corsOrigins = Array.from(
+    new Set([
+      ...rawOrigins
+        .split(",")
+        .map((o) => o.trim().replace(/\/$/, ""))
+        .filter(Boolean),
+      ...vercelOrigins,
+    ])
+  );
 
   const isProduction = data.NODE_ENV === "production";
+  const isVercel = process.env.VERCEL === "1";
+  const resolvedAppUrl =
+    rawEnv.APP_URL ||
+    (!isVercel
+      ? data.APP_URL
+      : vercelOrigins[0] || data.APP_URL);
   const databaseName = data.NODE_ENV === "test" ? data.DB_TEST_NAME : data.DB_NAME;
 
   return {
@@ -190,10 +216,11 @@ export function buildConfig(rawEnv = process.env) {
     backendDir: BACKEND_DIR,
     nodeEnv: data.NODE_ENV,
     isProduction,
+    isVercel,
     isTest: data.NODE_ENV === "test",
     port: data.PORT,
     appName: data.APP_NAME,
-    appUrl: data.APP_URL,
+    appUrl: resolvedAppUrl,
     logLevel: data.LOG_LEVEL,
     cors: {
       origins: corsOrigins,
@@ -260,9 +287,13 @@ export function buildConfig(rawEnv = process.env) {
     },
     upload: {
       driver: data.UPLOAD_DRIVER,
-      dir: path.isAbsolute(data.UPLOAD_DIR)
-        ? data.UPLOAD_DIR
-        : path.join(ROOT_DIR, data.UPLOAD_DIR),
+      dir: rawEnv.UPLOAD_DIR
+        ? path.isAbsolute(data.UPLOAD_DIR)
+          ? data.UPLOAD_DIR
+          : path.join(ROOT_DIR, data.UPLOAD_DIR)
+        : isVercel
+          ? "/tmp/uploads"
+          : path.join(ROOT_DIR, data.UPLOAD_DIR),
       maxSizeBytes: data.MAX_UPLOAD_SIZE_BYTES,
       s3: {
         bucket: data.S3_BUCKET,
@@ -272,7 +303,7 @@ export function buildConfig(rawEnv = process.env) {
       },
     },
     jobs: {
-      enabled: data.ENABLE_BACKGROUND_JOBS && data.NODE_ENV !== "test",
+      enabled: data.ENABLE_BACKGROUND_JOBS && data.NODE_ENV !== "test" && !isVercel,
       reservationCleanupIntervalMs: data.RESERVATION_CLEANUP_INTERVAL_MS,
     },
   };

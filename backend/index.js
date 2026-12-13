@@ -1,12 +1,13 @@
 import express from 'express';
 import { createApp } from './backend/src/app.js';
 
-let app;
+const app = express();
+app.set('trust proxy', 1);
 
 try {
-  app = createApp();
+  const innerApp = createApp();
+  app.use(innerApp);
 } catch (err) {
-  app = express();
   app.use((_req, res) => {
     res.status(500).json({
       success: false,

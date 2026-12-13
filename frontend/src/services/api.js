@@ -1,8 +1,12 @@
 // Browser sessions use HttpOnly cookies and the matching CSRF header.
 
+const isLocalHost =
+  typeof window !== 'undefined' &&
+  ['localhost', '127.0.0.1'].includes(window.location.hostname);
+
 const API_BASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
-  'http://localhost:3000/api/v1';
+  (isLocalHost ? 'http://localhost:3000/api/v1' : '/api/v1');
 
 const GUEST_CART_STORAGE_KEY = 'shopsphere_guest_cart_token';
 const SESSION = 'shopsphere_session';

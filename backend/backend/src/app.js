@@ -50,7 +50,8 @@ export function createApp() {
         if (!origin) {
           return callback(null, true);
         }
-        if (config.cors.origins.includes(origin)) {
+        const normalizedOrigin = origin.replace(/\/$/, "");
+        if (config.cors.origins.includes(normalizedOrigin)) {
           return callback(null, true);
         }
         return callback(AppError.forbidden("Origin not allowed by CORS", "CORS_NOT_ALLOWED"));
@@ -132,11 +133,20 @@ export function createApp() {
 
   const openApiSpec = buildOpenApiSpec(config.appUrl);
   app.get("/api/openapi.json", (_req, res) => res.json(openApiSpec));
+  const swaggerOptions = config.isVercel
+    ? {
+        customCssUrl: "https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css",
+        customJs: [
+          "https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js",
+          "https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-standalone-preset.js",
+        ],
+      }
+    : undefined;
   app.use(
     "/api/docs",
     helmet({ contentSecurityPolicy: false }),
     swaggerUi.serve,
-    swaggerUi.setup(openApiSpec)
+    swaggerUi.setup(openApiSpec, swaggerOptions)
   );
 
   // Apply global API rate limiter & cookie CSRF protection on /api/v1

@@ -9,7 +9,7 @@ export async function lockInventoryRow(client, productId, variantId = null) {
          JOIN products p ON p.id = i.product_id
          LEFT JOIN product_variants pv ON pv.id = i.variant_id
          WHERE i.product_id = $1 AND i.variant_id = $2
-         FOR UPDATE`,
+         FOR UPDATE OF i`,
         [productId, variantId]
       )
     : await client.query(
@@ -17,7 +17,7 @@ export async function lockInventoryRow(client, productId, variantId = null) {
          FROM inventory i
          JOIN products p ON p.id = i.product_id
          WHERE i.product_id = $1 AND i.variant_id IS NULL
-         FOR UPDATE`,
+         FOR UPDATE OF i`,
         [productId]
       );
 
